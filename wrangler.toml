@@ -1,0 +1,6 @@
+name = "cf-edge-rewrite"
+main = "build/worker/shim.mjs"
+compatibility_date = "2025-07-13"
+
+[build]
+command = "worker-build --release"

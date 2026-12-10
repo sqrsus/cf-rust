@@ -1,0 +1,34 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: unit tests on host
+        run: cargo test --lib
+      - name: wasm release build
+        run: cargo build --release --target wasm32-unknown-unknown
+      - name: wasm size
+        run: ls -l target/wasm32-unknown-unknown/release/cf_edge_rewrite.wasm
+
+  injected-js:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: syntax check
+        run: node --check resources/inject_main.js
+      - name: behaviour harness
+        run: node audit/hooktest.js

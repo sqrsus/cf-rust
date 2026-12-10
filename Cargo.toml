@@ -1,0 +1,29 @@
+[package]
+name = "cf-edge-rewrite"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+worker = "0.9.0"
+web-sys = { version = "0.3.107", features = [
+    "TextDecoder",
+    "ResponseInit",
+    "Headers",
+    "ReadableStream",
+    "Request",
+] }
+js-sys = "0.3.107"
+regex = "1"
+url = "2.4"
+memchr = "2"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+# 本实现全路径返回 Result，panic 只可能来自库内部断言；
+# 置为 abort 可去掉 unwind 表和清理代码，减小 wasm 体积。
+panic = "abort"
