@@ -1,0 +1,2 @@
+# Cloudflare's Linux builder must receive LF scripts.
+*.sh text eol=lf

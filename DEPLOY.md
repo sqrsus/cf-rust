@@ -68,11 +68,27 @@ wrangler deploy 前若改过 wrangler.toml 的 main，确认指向 build/worker/
    cd /home/rsus/cf-edge-rewrite
    npx --yes wrangler@latest deploy
    ```
-   `wrangler.toml` 中的 `[build] command = "worker-build --release"` 会在部署时自动
+   `wrangler.toml` 中的 `[build] command = "bash build.sh"` 会在部署时自动
    编译 Rust → WASM 并生成 `build/worker/shim.mjs`，随后上传。
 
 4. 部署成功后，Wrangler 输出 Worker URL（形如 `https://cf-edge-rewrite.<subdomain>.workers.dev`）。
    访问该 URL 根路径应显示 nginx 欢迎页。
+
+> **通过 GitHub 仓库自动部署（Workers Builds）**：Cloudflare 的构建镜像只预装
+> Node/Python/Ruby/Go，**没有 Rust/Cargo**，直接执行 `worker-build` 会报
+> `worker-build: not found`（exit 127）。`build.sh` 会先安装 rustup、
+> `wasm32-unknown-unknown` target 和 `worker-build 0.9.0`，再执行构建，因此
+> 仓库本身即可完成构建。
+>
+> 在 **Settings → Build → Build configuration** 中，Build command 留空，
+> Deploy command 保持 `npx wrangler deploy`（不要在那里再写 `worker-build`，
+> 否则会绕过 `build.sh` 再次报错）。
+>
+> 免费版构建机为 2 vCPU，每次构建都要从零安装工具链，约需 8–15 分钟（上限 20 分钟）。
+> 如果构建超时或想加快部署，可以改用：
+> - **提交预构建产物**：本地执行 `worker-build --release`，把 `build/` 纳入 Git，
+>   并删除 `wrangler.toml` 的 `[build]` 段；Cloudflare 只上传，几秒完成。
+> - **GitHub Actions 部署**：在 CI 中构建后用 `wrangler deploy` 上传，仓库只存源码。
 
 ## 五、绑定自定义域名（可选）
 
