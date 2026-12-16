@@ -15,6 +15,11 @@ use worker::*;
 const MAX_REWRITE_BODY: usize = 1024 * 1024;
 /// 响应缺少 Content-Type 时，允许读入嗅探的最大体积。
 const MAX_SNIFF_BODY: usize = 1024 * 1024;
+/// 文本类响应允许读入并改写的上限（独立于 MAX_INJECT_BYTES）。
+/// 声明的 Content-Length 超过该值直接透传，避免把超大文本整份读入 wasm 内存；
+/// 长度未知时仍按常规读入（不牺牲 chunked HTML 的注入），但读完后超过该值也原样返回、
+/// 不再解码/改写，防止声明缺失或失实导致后续处理无界。
+const MAX_TEXT_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 /// 统一错误上报：`[阶段] 信息`，便于在 Workers 日志里直接定位环节。
 pub(crate) fn log_error(stage: &str, msg: &str) {
@@ -356,7 +361,7 @@ async fn route_request(mut request: Request, rt: &Runtime, request_url: Url) -> 
     let status = response.status_code();
     if (300..400).contains(&status) {
         if let Some(loc) = response.headers().get("Location")? {
-            return match resolve_location(&loc, &actual_str) {
+            return match resolve_location(&loc, &actual) {
                 Some(resolved) => {
                     let target = format!("{}{}", rt.service_base_url, resolved);
                     build_redirect(&target, Some(&response), &actual, rt)
@@ -376,33 +381,48 @@ async fn route_request(mut request: Request, rt: &Runtime, request_url: Url) -> 
     }
 
     // 11) 响应体处理
-    let hdrs = response.headers().clone();
-    let content_type = hdrs.get("Content-Type")?.unwrap_or_default();
+    let content_type = response.headers().get("Content-Type")?.unwrap_or_default();
     let has_body = !matches!(response.body(), ResponseBody::Empty);
     let mut is_html = false;
 
     let mut modified_response = if has_body && !content_type.is_empty() && content::is_text_content(&content_type) {
-        // 先取模板：bytes() 会消费 response，但底层 JS 对象仍可复用
-        let tpl: web_sys::Response = (&response).into();
-        let raw = match response.bytes().await {
-            Ok(b) => b,
-            Err(e) => {
-                log_error("response_body", &format!("read failed: {:?}", e));
-                return error_page(502, "read upstream body failed");
+        let declared = response
+            .headers()
+            .get("Content-Length")?
+            .and_then(|v| v.trim().parse::<usize>().ok());
+        if declared.is_some_and(|n| n > MAX_TEXT_RESPONSE_BYTES) {
+            // 声明长度已超限：流式透传，不读入内存
+            passthrough(response)?
+        } else {
+            // 先取模板：bytes() 会消费 response，但底层 JS 对象仍可复用
+            let tpl: web_sys::Response = (&response).into();
+            let raw = match response.bytes().await {
+                Ok(b) => b,
+                Err(e) => {
+                    log_error("response_body", &format!("read failed: {:?}", e));
+                    return error_page(502, "read upstream body failed");
+                }
+            };
+            if raw.len() > MAX_TEXT_RESPONSE_BYTES {
+                // 实际体积超限（长度缺失或声明不实）：不再解码/注入，按原字节返回
+                let hdrs = Headers(tpl.headers()).clone();
+                response_bytes(status, hdrs, raw)?
+            } else {
+                let p = content::process_text_body(raw, &content_type, &rt.service_base_url, &rt.service_host);
+                is_html = p.is_html;
+                let mut r = rebuild_sys(&tpl, Payload::Text(p.text))?;
+                r.headers_mut()
+                    .set("Content-Type", &content::force_utf8_charset(&content_type))?;
+                headers::drop_entity_headers(r.headers_mut())?;
+                r
             }
-        };
-        let p = content::process_text_body(raw, &content_type, &rt.service_base_url, &rt.service_host);
-        is_html = p.is_html;
-        let mut r = rebuild_sys(&tpl, Payload::Text(p.text))?;
-        r.headers_mut()
-            .set("Content-Type", &content::force_utf8_charset(&content_type))?;
-        headers::drop_entity_headers(r.headers_mut())?;
-        r
+        }
     } else if has_body && content_type.is_empty() {
         // 没有媒体类型：限额读入嗅探，命中 HTML 才改写，否则原样返回已读字节。
         // 长度未知（chunked）一律按「可能超大」处理：嗅探一个不确定大小的响应，
         // 收益远低于把整个正文读进内存的风险（下载场景会直接 OOM）。
-        let declared = hdrs
+        let declared = response
+            .headers()
             .get("Content-Length")?
             .and_then(|v| v.trim().parse::<usize>().ok());
         if declared.map_or(true, |n| n > MAX_SNIFF_BODY) {
@@ -430,6 +450,7 @@ async fn route_request(mut request: Request, rt: &Runtime, request_url: Url) -> 
                 headers::drop_entity_headers(r.headers_mut())?;
                 r
             } else {
+                let hdrs = Headers(tpl.headers()).clone();
                 response_bytes(status, hdrs, raw)?
             }
         }

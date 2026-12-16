@@ -50,9 +50,9 @@ pub fn looks_like_valid_target(test: &str) -> Option<Url> {
 }
 
 /// 等价 JS: new URL(response.headers.get("Location"), actualUrlStr).href
-pub fn resolve_location(location: &str, base: &str) -> Option<String> {
-    let base_u = Url::parse(base).ok()?;
-    base_u.join(location).ok().map(|u| u.into())
+/// 直接复用入口与目标校验阶段已解析好的 base，避免同一 URL 再次解析。
+pub fn resolve_location(location: &str, base: &Url) -> Option<String> {
+    base.join(location).ok().map(|u| u.into())
 }
 
 /// 等价 JS URL.origin（scheme://host[:port]）
@@ -113,11 +113,11 @@ mod tests {
     #[test]
     fn resolve_location_joins_relative_against_base() {
         assert_eq!(
-            resolve_location("/a/b", "https://t.com/x/y"),
+            resolve_location("/a/b", &u("https://t.com/x/y")),
             Some("https://t.com/a/b".to_string())
         );
         assert_eq!(
-            resolve_location("https://o.com/z", "https://t.com/x/y"),
+            resolve_location("https://o.com/z", &u("https://t.com/x/y")),
             Some("https://o.com/z".to_string())
         );
     }
