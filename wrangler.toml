@@ -1,4 +1,4 @@
-name = "cf-edge-rewrite"
+name = "cf-rust"
 main = "build/worker/shim.mjs"
 compatibility_date = "2025-07-13"
 
