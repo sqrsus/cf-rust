@@ -1,0 +1,89 @@
+name: deploy
+
+# 推送到 main 后自动：装 Rust → 编译 wasm → 部署到 Cloudflare Workers。
+# 比 Cloudflare 侧 Workers Builds 快的原因：GitHub Actions 有 cargo/target 与
+# worker-build 二进制的缓存，不必每次从零装 rustup 并源码编译 worker-build。
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "audit/**"
+      - ".github/workflows/ci.yml"
+  workflow_dispatch:
+
+# 同一分支只保留最新一次部署，旧的直接取消
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  WORKER_BUILD_VERSION: 0.9.0
+
+jobs:
+  build-deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Rust (wasm32)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      # 缓存 ~/.cargo/registry 与 target/，这是构建提速的主要来源
+      - name: Cache cargo registry + target
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm32-release
+          cache-on-failure: true
+
+      # worker-build 要从源码编译上百个 crate，缓存它的可执行文件
+      - name: Cache worker-build binary
+        id: cache-wb
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/worker-build
+          key: worker-build-${{ env.WORKER_BUILD_VERSION }}-${{ runner.os }}
+
+      # worker-build 运行时会下载 wasm-bindgen / wasm-opt，一并缓存
+      - name: Cache worker-build runtime tools
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/worker-build
+            ~/.cache/.wasm-bindgen
+            ~/.cache/binaryen
+          key: worker-build-runtime-${{ env.WORKER_BUILD_VERSION }}-${{ runner.os }}
+
+      - name: Install worker-build
+        if: steps.cache-wb.outputs.cache-hit != 'true'
+        run: cargo install worker-build --version "$WORKER_BUILD_VERSION" --locked
+
+      - name: Build worker (release)
+        run: "worker-build --release"
+
+      - name: Show artifacts
+        run: "ls -lh build build/worker 2>/dev/null || true"
+
+      # 只有 main 分支才部署；其他分支/PR 只做编译验证
+      - name: Deploy to Cloudflare
+        if: github.ref == 'refs/heads/main'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          # 用不带 [build] 的配置，避免重复编译
+          command: deploy --config wrangler.ci.toml
