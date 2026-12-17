@@ -91,6 +91,20 @@ fn filter_internal_cookies(value: &str, internal: &[&str]) -> String {
     out
 }
 
+/// 目标站是否为 v2ex.com（含子域）。
+///
+/// v2ex 的 Cloudflare Bot Management 对浏览器指纹头敏感：把访客的
+/// `Sec-Fetch-Site: none`（地址栏导航）或 `Chrome UA + Accept-Language`
+/// 原样转发到上游，会被判定为可疑自动化流量并触发 Managed Challenge，
+/// 交互式验证在代理域名下无法完成。JS 版实测：剥离这两个头后
+/// v2ex 从 403 质询恢复为 200 首页。这里与 JS 版 work.v2fix.js 保持一致，
+/// **仅对 v2ex.com 目标站生效**，其它站点请求头保持不变。
+fn is_v2ex_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("v2ex.com")
+        || (host.len() > 8
+            && host.as_bytes()[host.len() - 8..].eq_ignore_ascii_case(b".v2ex.com"))
+}
+
 /// 等价 request.headers.forEach(...) 构造 clientHeaderWithChange。
 /// 单个头写入失败（非法头名/值）只跳过并记录，不再让整请求 500。
 pub fn rewrite_request_headers(
@@ -104,8 +118,16 @@ pub fn rewrite_request_headers(
     let actual_host = host_port(actual);
     let ctx = TranslationCtx::new(base, host, &origin, &actual_host);
     let internal = [LAST_VISITED_SITE_COOKIE, ACCESS_KEY_COOKIE];
+    let strip_v2ex_fingerprint = is_v2ex_host(actual.host_str().unwrap_or(""));
 
     for (key, value) in incoming.entries() {
+        // v2ex 目标站：剥离触发 CF Managed Challenge 的两个浏览器指纹头
+        if strip_v2ex_fingerprint
+            && (key.eq_ignore_ascii_case("accept-language")
+                || key.eq_ignore_ascii_case("sec-fetch-site"))
+        {
+            continue;
+        }
         let mut new_value = ctx.apply(&value);
         if key.eq_ignore_ascii_case("cookie") {
             let filtered = filter_internal_cookies(&new_value, &internal);
@@ -417,5 +439,15 @@ mod tests {
     fn header_prefix_compare_is_ascii_case_insensitive() {
         assert!(starts_with_ignore_ascii_case("Path=/x", "path="));
         assert!(!starts_with_ignore_ascii_case("Pat", "path="));
+    }
+
+    #[test]
+    fn v2ex_host_match_is_exact_or_subdomain() {
+        assert!(is_v2ex_host("v2ex.com"));
+        assert!(is_v2ex_host("www.v2ex.com"));
+        assert!(is_v2ex_host("V2EX.COM"));
+        assert!(!is_v2ex_host("notv2ex.com"));
+        assert!(!is_v2ex_host("v2ex.com.evil.net"));
+        assert!(!is_v2ex_host(""));
     }
 }
