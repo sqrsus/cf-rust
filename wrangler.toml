@@ -1,6 +1,12 @@
+# CI 专用 Wrangler 配置（GitHub Actions 用）
+#
+# 与 wrangler.toml 的唯一区别：这里**没有** [build] 段。
+# 原因：产物已经由 GitHub Actions 里的 `worker-build --release` 生成到
+# build/worker/shim.mjs，如果沿用 wrangler.toml，wrangler deploy 会再执行一次
+# `bash build.sh`（装工具链 + 重编译），白白多花几分钟。
+#
+# 用法：npx wrangler deploy --config wrangler.ci.toml
+
 name = "cf-rust"
 main = "build/worker/shim.mjs"
 compatibility_date = "2025-07-13"
-
-[build]
-command = "bash build.sh"
